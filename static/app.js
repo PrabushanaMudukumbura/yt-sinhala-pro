@@ -1,7 +1,8 @@
 /* ==========================================================================
    YT Sinhala Pro — Frontend Application Controller
    - Pitch-preserving WSOLA Web Audio Engine (24kHz PCM, 0.85x / 1.0x / 1.15x / 1.3x)
-   - Synchronized Muted YouTube IFrame Player (Initial Sync + >6s Auto-Catchup + Manual Sync)
+   - Smart Audio Auto-Ducking Engine (Smooth YouTube Background Music & Speech Ducking)
+   - Synchronized YouTube IFrame Player (Initial Sync + >6s Auto-Catchup + Manual Sync)
    - One-Tap Clipboard Paste & Start
    - Live Sinhala Subtitles & Full Transcript Copy / Save .txt
    ========================================================================== */
@@ -13,6 +14,13 @@
   // Constants
   // -------------------------------------------------------------------------
   const OUTPUT_SAMPLE_RATE = 24000;
+  const DEFAULT_VOICE_GAIN = 1.25;
+  const DEFAULT_BG_VOLUME = 65;
+  const DEFAULT_DUCK_VOLUME = 12;
+  const DUCK_LOOP_INTERVAL_MS = 80;
+  const DUCK_HOLD_SEC = 0.75;
+  const DUCK_ATTACK_TAU_SEC = 0.065; // ~150ms fast attack when Sinhala speech starts
+  const DUCK_RELEASE_TAU_SEC = 0.26; // ~700ms smooth release when Sinhala speech finishes
   const AUTO_SYNC_PAUSE_THRESHOLD_SEC = 6.0;
   const AUTO_SYNC_RESUME_THRESHOLD_SEC = 1.8;
   const INTERPRETER_LOOKAHEAD_SEC = 2.2;
@@ -223,7 +231,8 @@
       this.audioCtx = null;
       this.gainNode = null;
       this.nextPlayTime = 0;
-      this.volume = 1.0;
+      this.lastVoiceEndTime = -Infinity;
+      this.volume = DEFAULT_VOICE_GAIN;
       this.speed = 1.0;
       this.stretcher = new WsolaTimeStretcher(OUTPUT_SAMPLE_RATE);
       this.activeSources = new Set();
@@ -309,6 +318,7 @@
 
       const startAt = wasUnderrun ? now + this.initialJitterSec : this.nextPlayTime;
       this.nextPlayTime = startAt + audioBuffer.duration;
+      this.lastVoiceEndTime = this.nextPlayTime;
 
       this.activeSources.add(source);
       source.onended = () => {
@@ -334,6 +344,7 @@
       const now = this.audioCtx.currentTime;
       const startAt = this.nextPlayTime < now ? now + 0.01 : this.nextPlayTime;
       this.nextPlayTime = startAt + audioBuffer.duration;
+      this.lastVoiceEndTime = this.nextPlayTime;
 
       this.activeSources.add(source);
       source.onended = () => {
@@ -356,6 +367,7 @@
       }
       this.activeSources.clear();
       this.nextPlayTime = 0;
+      this.lastVoiceEndTime = -Infinity;
       this.leftoverByte = null;
       this.stretcher.reset();
     }
@@ -381,6 +393,7 @@
     syncOverlay: document.getElementById("sync-overlay"),
     syncOverlayText: document.getElementById("sync-overlay-text"),
     audioWave: document.getElementById("audio-wave"),
+    duckStateBadge: document.getElementById("duck-state-badge"),
     syncStateBadge: document.getElementById("sync-state-badge"),
     bufferBadge: document.getElementById("buffer-badge"),
     liveSubtitleText: document.getElementById("live-subtitle-text"),
@@ -390,6 +403,13 @@
     volumeSlider: document.getElementById("volume-slider"),
     volumeValue: document.getElementById("volume-value"),
     volumeIcon: document.getElementById("volume-icon"),
+    autoDuckToggle: document.getElementById("auto-duck-toggle"),
+    ytLiveVolBadge: document.getElementById("yt-live-vol-badge"),
+    bgVolumeSlider: document.getElementById("bg-volume-slider"),
+    bgVolumeValue: document.getElementById("bg-volume-value"),
+    duckVolumeSlider: document.getElementById("duck-volume-slider"),
+    duckVolumeValue: document.getElementById("duck-volume-value"),
+    duckLevelGroup: document.getElementById("duck-level-group"),
     autoSyncToggle: document.getElementById("auto-sync-toggle"),
     syncNowBtn: document.getElementById("sync-now-btn"),
     offsetSlider: document.getElementById("offset-slider"),
@@ -418,6 +438,14 @@
     awaitingFirstAudio: false,
     isAutoCatchingUp: false,
     autoSyncEnabled: true,
+    autoDuckEnabled: true,
+    bgVolume: DEFAULT_BG_VOLUME,
+    duckVolume: DEFAULT_DUCK_VOLUME,
+    currentYtVolume: DEFAULT_BG_VOLUME,
+    lastAppliedYtVolume: -1,
+    ytGestureUnlocked: false,
+    isRestoringYtVolume: false,
+    lastDuckBadgeState: null,
     fineTuneOffsetSec: 0.0,
     latestSourceTimeSec: 0.0,
     currentVideoId: "",
@@ -541,8 +569,51 @@
   }
 
   // -------------------------------------------------------------------------
-  // YouTube IFrame Player Integration (Muted + Programmatic Sync)
+  // YouTube IFrame Player Integration (Smart Auto-Ducking + Programmatic Sync)
   // -------------------------------------------------------------------------
+  function updateYtLiveVolumeReadout(roundedVol, isDucking = false) {
+    if (!dom.ytLiveVolBadge) return;
+    dom.ytLiveVolBadge.textContent = `YT ${roundedVol}%`;
+    dom.ytLiveVolBadge.classList.toggle("is-ducked", Boolean(isDucking));
+  }
+
+  function updateDuckStatusBadge(isDucking) {
+    if (dom.ytLiveVolBadge) {
+      dom.ytLiveVolBadge.classList.toggle("is-ducked", Boolean(isDucking));
+    }
+    if (!dom.duckStateBadge || state.lastDuckBadgeState === isDucking) return;
+    state.lastDuckBadgeState = isDucking;
+    if (isDucking) {
+      dom.duckStateBadge.textContent = "🎙️ Voice Ducking";
+      dom.duckStateBadge.classList.add("is-ducking");
+      dom.duckStateBadge.classList.remove("is-bg");
+    } else {
+      dom.duckStateBadge.textContent = "🎵 Background Audio";
+      dom.duckStateBadge.classList.remove("is-ducking");
+      dom.duckStateBadge.classList.add("is-bg");
+    }
+  }
+
+  function unmuteYouTubeOnUserGesture() {
+    state.ytGestureUnlocked = true;
+    state.isRestoringYtVolume = false;
+    state.currentYtVolume = state.bgVolume;
+    const initVol = Math.max(0, Math.min(100, Math.round(state.bgVolume)));
+    state.lastAppliedYtVolume = initVol;
+    updateYtLiveVolumeReadout(initVol, false);
+
+    if (state.ytPlayer) {
+      try {
+        if (typeof state.ytPlayer.unMute === "function") {
+          state.ytPlayer.unMute();
+        }
+        if (typeof state.ytPlayer.setVolume === "function") {
+          state.ytPlayer.setVolume(initVol);
+        }
+      } catch (_) {}
+    }
+  }
+
   function initYouTubePlayer() {
     if (!window.YT || !window.YT.Player || state.ytPlayer) return;
     state.ytApiReady = true;
@@ -552,7 +623,7 @@
       height: "100%",
       playerVars: {
         autoplay: 0,
-        mute: 1,
+        mute: 0,
         controls: 1,
         playsinline: 1,
         rel: 0,
@@ -562,20 +633,33 @@
       },
       events: {
         onReady: () => {
+          const initVol = Math.max(0, Math.min(100, Math.round(state.currentYtVolume)));
           try {
-            state.ytPlayer.mute();
+            if (state.ytGestureUnlocked || state.isRunning) {
+              state.ytPlayer.unMute();
+            }
+            state.ytPlayer.setVolume(initVol);
+            state.lastAppliedYtVolume = initVol;
           } catch (_) {}
           if (state.pendingCue) {
             const { videoId, startSeconds } = state.pendingCue;
             state.pendingCue = null;
-            cueVideoMuted(videoId, startSeconds);
+            cueYouTubeVideo(videoId, startSeconds);
           }
         },
         onStateChange: (ev) => {
-          // Always enforce muted original YouTube audio so Sinhala interpreter is crystal clear
-          if (ev.data === window.YT.PlayerState.PLAYING) {
+          if (ev.data === window.YT.PlayerState.PLAYING && (state.isRunning || state.ytGestureUnlocked)) {
             try {
-              state.ytPlayer.mute();
+              if (
+                typeof state.ytPlayer.isMuted === "function" &&
+                state.ytPlayer.isMuted() &&
+                typeof state.ytPlayer.unMute === "function"
+              ) {
+                state.ytPlayer.unMute();
+              }
+              if (typeof state.ytPlayer.setVolume === "function") {
+                state.ytPlayer.setVolume(Math.max(0, Math.min(100, Math.round(state.currentYtVolume))));
+              }
             } catch (_) {}
           }
         },
@@ -593,18 +677,29 @@
     initYouTubePlayer();
   }
 
-  function cueVideoMuted(videoId, startSeconds = 0) {
+  function cueYouTubeVideo(videoId, startSeconds = 0) {
     dom.playerPlaceholder.classList.add("hidden");
     if (!state.ytPlayer || typeof state.ytPlayer.cueVideoById !== "function") {
       state.pendingCue = { videoId, startSeconds };
       return;
     }
     try {
-      state.ytPlayer.mute();
       state.ytPlayer.cueVideoById({
         videoId,
         startSeconds: Math.max(0, startSeconds),
       });
+      if (state.ytGestureUnlocked || state.isRunning) {
+        if (typeof state.ytPlayer.unMute === "function") {
+          state.ytPlayer.unMute();
+        }
+        const initVol = Math.max(0, Math.min(100, Math.round(state.bgVolume)));
+        if (typeof state.ytPlayer.setVolume === "function") {
+          state.ytPlayer.setVolume(initVol);
+        }
+        state.currentYtVolume = state.bgVolume;
+        state.lastAppliedYtVolume = initVol;
+        updateYtLiveVolumeReadout(initVol, false);
+      }
     } catch (_) {}
   }
 
@@ -625,7 +720,12 @@
     const launchPlay = (seekForwardSec = 0) => {
       if (!state.ytPlayer || typeof state.ytPlayer.playVideo !== "function") return;
       try {
-        state.ytPlayer.mute();
+        if (typeof state.ytPlayer.unMute === "function") {
+          state.ytPlayer.unMute();
+        }
+        if (typeof state.ytPlayer.setVolume === "function") {
+          state.ytPlayer.setVolume(Math.max(0, Math.min(100, Math.round(state.currentYtVolume))));
+        }
         if (seekForwardSec > 0.05) {
           const base = getVideoCurrentTime();
           state.ytPlayer.seekTo(base + seekForwardSec, true);
@@ -658,7 +758,12 @@
   function resumeYouTubeVideo() {
     if (state.ytPlayer && typeof state.ytPlayer.playVideo === "function") {
       try {
-        state.ytPlayer.mute();
+        if (typeof state.ytPlayer.unMute === "function") {
+          state.ytPlayer.unMute();
+        }
+        if (typeof state.ytPlayer.setVolume === "function") {
+          state.ytPlayer.setVolume(Math.max(0, Math.min(100, Math.round(state.currentYtVolume))));
+        }
         state.ytPlayer.playVideo();
       } catch (_) {}
     }
@@ -929,8 +1034,9 @@
   }
 
   function startTranslationSession(overrideSeekSec = null) {
-    // Unlock Web Audio immediately inside user gesture
+    // Unlock Web Audio & unmute YouTube player immediately inside user gesture
     audioEngine.ensureContext();
+    unmuteYouTubeOnUserGesture();
 
     const parsed = parseYouTubeUrl(dom.urlInput.value);
     if (!parsed) {
@@ -954,15 +1060,17 @@
     }
 
     state.isRunning = true;
+    state.isRestoringYtVolume = false;
     state.awaitingFirstAudio = true;
     state.isAutoCatchingUp = false;
     state.latestSourceTimeSec = seekSeconds;
     state.currentVideoId = parsed.videoId;
     state.currentVideoUrl = parsed.normalizedUrl;
     state.liveRollingText = "";
+    updateDuckStatusBadge(false);
 
-    // Cue muted YouTube player (paused until first Sinhala audio chunk arrives!)
-    cueVideoMuted(parsed.videoId, seekSeconds);
+    // Cue YouTube player at bgVolume (paused until first Sinhala audio chunk arrives!)
+    cueYouTubeVideo(parsed.videoId, seekSeconds);
 
     dom.startBtn.classList.add("hidden");
     dom.stopBtn.classList.remove("hidden");
@@ -1024,6 +1132,8 @@
       state.ws = null;
       if (state.isRunning) {
         state.isRunning = false;
+        state.isRestoringYtVolume = true;
+        updateDuckStatusBadge(false);
         dom.startBtn.classList.remove("hidden");
         dom.stopBtn.classList.add("hidden");
         hideSyncOverlay();
@@ -1101,6 +1211,7 @@
 
   function stopTranslationSession(resetStatus = true) {
     state.isRunning = false;
+    state.isRestoringYtVolume = true;
     state.awaitingFirstAudio = false;
     state.isAutoCatchingUp = false;
     if (state.delayedPlayTimer) {
@@ -1110,6 +1221,7 @@
 
     closeWebSocket();
     audioEngine.stopAndClear();
+    updateDuckStatusBadge(false);
     pauseYouTubeVideo();
     hideSyncOverlay();
     sealActiveTranscriptLine();
@@ -1145,7 +1257,14 @@
 
     const targetTime = computeExpectedVideoTime();
     try {
-      state.ytPlayer.mute();
+      if (state.ytGestureUnlocked || state.isRunning) {
+        if (typeof state.ytPlayer.unMute === "function") {
+          state.ytPlayer.unMute();
+        }
+        if (typeof state.ytPlayer.setVolume === "function") {
+          state.ytPlayer.setVolume(Math.max(0, Math.min(100, Math.round(state.currentYtVolume))));
+        }
+      }
       state.ytPlayer.seekTo(targetTime, true);
       if (state.isRunning && !state.awaitingFirstAudio && !state.isAutoCatchingUp) {
         state.ytPlayer.playVideo();
@@ -1218,11 +1337,63 @@
   }, 200);
 
   // -------------------------------------------------------------------------
+  // Real-Time Smooth Audio Auto-Ducking Engine (80ms Loop)
+  // -------------------------------------------------------------------------
+  let lastDuckTickMs = performance.now();
+
+  setInterval(() => {
+    const nowMs = performance.now();
+    const dt = Math.min(0.25, Math.max(0.02, (nowMs - lastDuckTickMs) / 1000));
+    lastDuckTickMs = nowMs;
+
+    const audioCtx = audioEngine.audioCtx;
+    const isSinhalaSpeaking =
+      state.isRunning &&
+      state.autoDuckEnabled &&
+      Boolean(audioCtx) &&
+      audioCtx.currentTime < audioEngine.lastVoiceEndTime + DUCK_HOLD_SEC;
+
+    updateDuckStatusBadge(isSinhalaSpeaking);
+
+    if (!state.isRunning && !state.isRestoringYtVolume) {
+      return;
+    }
+
+    const effectiveDuckVolume = Math.min(state.duckVolume, state.bgVolume);
+    const targetVolume = isSinhalaSpeaking ? effectiveDuckVolume : state.bgVolume;
+    const diff = targetVolume - state.currentYtVolume;
+
+    if (Math.abs(diff) <= 0.35) {
+      state.currentYtVolume = targetVolume;
+      if (!state.isRunning) {
+        state.isRestoringYtVolume = false;
+      }
+    } else {
+      // Fast ~150ms attack when Sinhala voice starts, smooth ~700ms release when voice ends
+      const tau = diff < 0 ? DUCK_ATTACK_TAU_SEC : DUCK_RELEASE_TAU_SEC;
+      const alpha = 1 - Math.exp(-dt / tau);
+      state.currentYtVolume += diff * alpha;
+    }
+
+    const rounded = Math.max(0, Math.min(100, Math.round(state.currentYtVolume)));
+    if (rounded !== state.lastAppliedYtVolume) {
+      state.lastAppliedYtVolume = rounded;
+      updateYtLiveVolumeReadout(rounded, isSinhalaSpeaking);
+      if (state.ytPlayer && typeof state.ytPlayer.setVolume === "function") {
+        try {
+          state.ytPlayer.setVolume(rounded);
+        } catch (_) {}
+      }
+    }
+  }, DUCK_LOOP_INTERVAL_MS);
+
+  // -------------------------------------------------------------------------
   // One-Tap Clipboard Paste & Start
   // -------------------------------------------------------------------------
   async function handlePasteAndStart() {
-    // Unlock Web Audio right inside user tap before awaiting clipboard promise
+    // Unlock Web Audio & unmute YouTube player right inside user tap before awaiting clipboard promise
     audioEngine.ensureContext();
+    unmuteYouTubeOnUserGesture();
 
     if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
       showToast(
@@ -1276,6 +1447,7 @@
   dom.pasteStartBtn.addEventListener("click", handlePasteAndStart);
 
   dom.startBtn.addEventListener("click", () => {
+    unmuteYouTubeOnUserGesture();
     startTranslationSession();
   });
 
@@ -1331,14 +1503,93 @@
     });
   });
 
-  // Volume Control
-  dom.volumeSlider.addEventListener("input", () => {
-    const vol = parseFloat(dom.volumeSlider.value);
-    audioEngine.setVolume(vol);
-    const pct = Math.round(vol * 100);
+  // Volume Control (Sinhala Voice GainNode, default 1.25 / 125%)
+  function applyVoiceVolumeUi(vol) {
+    const clamped = Math.max(0, Math.min(1.5, Number(vol)));
+    audioEngine.setVolume(clamped);
+    dom.volumeSlider.value = String(clamped);
+    const pct = Math.round(clamped * 100);
     dom.volumeValue.textContent = `${pct}%`;
     dom.volumeIcon.textContent = pct === 0 ? "🔇" : pct < 55 ? "🔉" : "🔊";
+  }
+
+  dom.volumeSlider.addEventListener("input", () => {
+    const vol = parseFloat(dom.volumeSlider.value);
+    applyVoiceVolumeUi(vol);
+    try {
+      localStorage.setItem("yt_sinhala_voice_gain", String(vol));
+    } catch (_) {}
   });
+
+  // Smart Auto-Ducking Controls (Toggle, Background Music 0-100%, Speech Duck Level 0-40%)
+  function applyAutoDuckToggleUi(enabled) {
+    state.autoDuckEnabled = Boolean(enabled);
+    if (dom.autoDuckToggle) {
+      dom.autoDuckToggle.checked = state.autoDuckEnabled;
+    }
+    if (dom.duckLevelGroup) {
+      dom.duckLevelGroup.classList.toggle("is-bypassed", !state.autoDuckEnabled);
+    }
+  }
+
+  function applyBgVolumeUi(val) {
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(val))));
+    state.bgVolume = clamped;
+    if (dom.bgVolumeSlider) dom.bgVolumeSlider.value = String(clamped);
+    if (dom.bgVolumeValue) dom.bgVolumeValue.textContent = `${clamped}%`;
+
+    if (!state.isRunning && !state.isRestoringYtVolume) {
+      state.currentYtVolume = clamped;
+      state.lastAppliedYtVolume = clamped;
+      updateYtLiveVolumeReadout(clamped, false);
+      if (state.ytPlayer && typeof state.ytPlayer.setVolume === "function") {
+        try {
+          state.ytPlayer.setVolume(clamped);
+        } catch (_) {}
+      }
+    }
+  }
+
+  function applyDuckVolumeUi(val) {
+    const clamped = Math.max(0, Math.min(40, Math.round(Number(val))));
+    state.duckVolume = clamped;
+    if (dom.duckVolumeSlider) dom.duckVolumeSlider.value = String(clamped);
+    if (dom.duckVolumeValue) dom.duckVolumeValue.textContent = `${clamped}%`;
+  }
+
+  if (dom.autoDuckToggle) {
+    dom.autoDuckToggle.addEventListener("change", () => {
+      applyAutoDuckToggleUi(dom.autoDuckToggle.checked);
+      try {
+        localStorage.setItem("yt_sinhala_autoduck", state.autoDuckEnabled ? "1" : "0");
+      } catch (_) {}
+      showToast(
+        state.autoDuckEnabled
+          ? `Smart Auto-Ducking ON (${state.bgVolume}% music → ${state.duckVolume}% speech)`
+          : `Auto-Ducking OFF (YouTube stays at ${state.bgVolume}%)`,
+        "info",
+        2300
+      );
+    });
+  }
+
+  if (dom.bgVolumeSlider) {
+    dom.bgVolumeSlider.addEventListener("input", () => {
+      applyBgVolumeUi(parseInt(dom.bgVolumeSlider.value, 10));
+      try {
+        localStorage.setItem("yt_sinhala_bg_vol", String(state.bgVolume));
+      } catch (_) {}
+    });
+  }
+
+  if (dom.duckVolumeSlider) {
+    dom.duckVolumeSlider.addEventListener("input", () => {
+      applyDuckVolumeUi(parseInt(dom.duckVolumeSlider.value, 10));
+      try {
+        localStorage.setItem("yt_sinhala_duck_vol", String(state.duckVolume));
+      } catch (_) {}
+    });
+  }
 
   // Auto-Sync Catchup Toggle
   dom.autoSyncToggle.addEventListener("change", () => {
@@ -1387,6 +1638,30 @@
       if (savedSpeed) {
         const matchBtn = dom.speedButtons.find((b) => b.dataset.speed === savedSpeed);
         if (matchBtn) matchBtn.click();
+      }
+      const savedVoiceGain = localStorage.getItem("yt_sinhala_voice_gain");
+      if (savedVoiceGain !== null && !Number.isNaN(parseFloat(savedVoiceGain))) {
+        applyVoiceVolumeUi(parseFloat(savedVoiceGain));
+      } else {
+        applyVoiceVolumeUi(DEFAULT_VOICE_GAIN);
+      }
+      const savedAutoDuck = localStorage.getItem("yt_sinhala_autoduck");
+      if (savedAutoDuck !== null) {
+        applyAutoDuckToggleUi(savedAutoDuck === "1");
+      } else {
+        applyAutoDuckToggleUi(true);
+      }
+      const savedBgVol = localStorage.getItem("yt_sinhala_bg_vol");
+      if (savedBgVol !== null && !Number.isNaN(parseInt(savedBgVol, 10))) {
+        applyBgVolumeUi(parseInt(savedBgVol, 10));
+      } else {
+        applyBgVolumeUi(DEFAULT_BG_VOLUME);
+      }
+      const savedDuckVol = localStorage.getItem("yt_sinhala_duck_vol");
+      if (savedDuckVol !== null && !Number.isNaN(parseInt(savedDuckVol, 10))) {
+        applyDuckVolumeUi(parseInt(savedDuckVol, 10));
+      } else {
+        applyDuckVolumeUi(DEFAULT_DUCK_VOLUME);
       }
     } catch (_) {}
 

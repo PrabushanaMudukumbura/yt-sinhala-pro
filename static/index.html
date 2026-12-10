@@ -121,7 +121,7 @@
               <div class="placeholder-inner">
                 <div class="placeholder-icon">🎧</div>
                 <h2>Sri Lankan Sinhala Live Dubbing</h2>
-                <p>Video stays muted &amp; automatically starts in exact sync with the first translated Sinhala phrase.</p>
+                <p>Original YouTube background audio auto-ducks smoothly whenever translated Sinhala speech plays in sync.</p>
               </div>
             </div>
 
@@ -145,6 +145,7 @@
                 <span>සජීවී සිංහල උපසිරැසි • Live Captions</span>
               </div>
               <div class="queue-readout">
+                <span id="duck-state-badge" class="duck-badge is-bg" role="status" aria-live="polite" title="Smart Audio Auto-Ducking status">🎵 Background Audio</span>
                 <span id="sync-state-badge" class="sync-badge">Idle</span>
                 <span id="buffer-badge" class="buffer-badge" title="Queued Sinhala audio buffer">Buffer: 0.0s</span>
               </div>
@@ -202,10 +203,72 @@
               min="0"
               max="1.5"
               step="0.05"
-              value="1.0"
+              value="1.25"
               class="range-slider"
             />
-            <span id="volume-value" class="mono-value">100%</span>
+            <span id="volume-value" class="mono-value">125%</span>
+          </div>
+        </section>
+
+        <!-- Smart Audio Auto-Ducking Controls Card -->
+        <section class="ducking-card card" aria-label="Smart Auto-Ducking Controls">
+          <div class="ducking-top-row">
+            <div class="toggle-group">
+              <label class="switch-label" for="auto-duck-toggle">
+                <input id="auto-duck-toggle" type="checkbox" checked />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+                <span class="switch-copy">
+                  <strong>Smart Auto-Ducking</strong>
+                  <small>Rises for music &amp; ambience, ducks smoothly during Sinhala speech</small>
+                </span>
+              </label>
+            </div>
+
+            <span id="yt-live-vol-badge" class="yt-vol-pill" title="Current live YouTube player volume">
+              YT 65%
+            </span>
+          </div>
+
+          <div class="ducking-sliders-grid">
+            <div class="duck-slider-group">
+              <div class="duck-slider-header">
+                <label for="bg-volume-slider" class="volume-label">
+                  <span aria-hidden="true">🎵</span>
+                  <span>Background Music</span>
+                </label>
+                <span id="bg-volume-value" class="mono-badge">65%</span>
+              </div>
+              <input
+                id="bg-volume-slider"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value="65"
+                class="range-slider"
+                aria-label="Background Music volume from 0% to 100%"
+              />
+            </div>
+
+            <div id="duck-level-group" class="duck-slider-group">
+              <div class="duck-slider-header">
+                <label for="duck-volume-slider" class="volume-label">
+                  <span aria-hidden="true">🎙️</span>
+                  <span>Speech Duck Level</span>
+                </label>
+                <span id="duck-volume-value" class="mono-badge">12%</span>
+              </div>
+              <input
+                id="duck-volume-slider"
+                type="range"
+                min="0"
+                max="40"
+                step="1"
+                value="12"
+                class="range-slider"
+                aria-label="Speech Duck Level volume from 0% to 40%"
+              />
+            </div>
           </div>
         </section>
 

@@ -618,8 +618,10 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
+.duck-badge,
 .sync-badge,
 .buffer-badge {
   font-size: 0.71rem;
@@ -629,6 +631,20 @@ body {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.duck-badge.is-bg {
+  color: #a5b4fc;
+  border-color: rgba(99, 102, 241, 0.36);
+  background: rgba(99, 102, 241, 0.14);
+}
+
+.duck-badge.is-ducking {
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.48);
+  background: var(--accent-amber-bg);
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.14);
 }
 
 .sync-badge.in-sync {
@@ -663,6 +679,7 @@ body {
    Voice, Speech Speed & Volume Controls
    -------------------------------------------------------------------------- */
 .controls-card,
+.ducking-card,
 .sync-card {
   padding: 13px 14px;
   display: flex;
@@ -805,6 +822,66 @@ body {
   background: var(--bg-surface-hover);
   accent-color: var(--accent-primary);
   cursor: pointer;
+}
+
+/* --------------------------------------------------------------------------
+   Smart Audio Auto-Ducking Controls
+   -------------------------------------------------------------------------- */
+.ducking-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.yt-vol-pill {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.yt-vol-pill.is-ducked {
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.42);
+  background: var(--accent-amber-bg);
+}
+
+.ducking-sliders-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 9px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.duck-slider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  transition: opacity 0.2s ease, border-color 0.2s ease;
+}
+
+.duck-slider-group.is-bypassed {
+  opacity: 0.46;
+}
+
+.duck-slider-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 /* --------------------------------------------------------------------------
@@ -1152,6 +1229,11 @@ body {
 
   .controls-grid {
     grid-template-columns: 1fr 1.15fr;
+  }
+
+  .ducking-sliders-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
   }
 }
 
